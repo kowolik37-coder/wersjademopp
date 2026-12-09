@@ -949,6 +949,7 @@
           status: "roboczy",
           isEmptySheet: true,
           rotStartMode: "auto",
+          rotationPhaseOffset: 0,
           variantSeed: 0,
           mode: "requests",
           activeBrush: "U",
@@ -1077,6 +1078,8 @@
             month: STATE.month,
             status: STATE.status,
             isEmptySheet: STATE.isEmptySheet,
+            rotStartMode: STATE.rotStartMode,
+            rotationPhaseOffset: STATE.rotationPhaseOffset,
             grid: deepCopyObj(STATE.grid),
             locks: deepCopyObj(STATE.locks),
             planL4Overrides: deepCopyObj(STATE.planL4Overrides || {}),
@@ -1290,7 +1293,7 @@
           if (!sel) return;
           const { slots } = getTeamModel();
           const prevVal = STATE.rotStartMode;
-          let opts = `<option value="auto">Auto (ciągłość z poprz. mies.)</option>`;
+          let opts = `<option value="auto">Auto (stały zegar 5-tyg.)</option>`;
           slots.forEach((s, idx) => {
             const label = s.b === s.c ? s.b : `${s.b} (+ ${s.c} na C)`;
             opts += `<option value="${idx}">Slot ${idx + 1}: ${label}</option>`;
@@ -1557,26 +1560,61 @@
           return best;
         }
 
-        function detectInitialRotationSlots(info, prevEnd) {
-          const { employees, slots } = getTeamModel();
-          const nSlots = slots.length || 5;
-          let contB = null, contC = null;
-          for (const e of employees) {
-            const last = (prevEnd[e.name] && prevEnd[e.name][6]) || "";
-            if (last === "B") contB = e.name;
-            if (last === "C") contC = e.name;
-          }
-          let startBSlot = 0;
+        // Stały zegar 5-tygodniowej rotacji (UTC — niezależny od zastępstw, L4 i wyrównywania na końcu miesiąca)
+        function getAbsoluteDayFromEpoch(year, month, day) {
+          return Math.floor((Date.UTC(year, month - 1, day) - Date.UTC(2027, 0, 1)) / 86400000);
+        }
+
+        function getBaseSlotBForDate(year, month, day, nSlots) {
+          const dayNum = getAbsoluteDayFromEpoch(year, month, day);
+          const weekB = Math.floor(dayNum / 7);
+          return (((0 - weekB) % nSlots) + nSlots) % nSlots;
+        }
+
+        function getBaseSlotCForDate(year, month, day, nSlots) {
+          const dayNum = getAbsoluteDayFromEpoch(year, month, day);
+          const weekC = Math.floor((dayNum - 1) / 7);
+          return (((1 - weekC) % nSlots) + nSlots) % nSlots;
+        }
+
+        function resolveRotationPhaseOffset(year, month, nSlots) {
+          const info = getMonthInfo(year, month);
           if (STATE.rotStartMode !== "auto") {
-            startBSlot = parseInt(STATE.rotStartMode, 10) % nSlots;
-          } else if (contB) {
-            const idx = slots.findIndex(s => s.b === contB);
-            startBSlot = idx >= 0 ? (idx + nSlots - 1) % nSlots : 0;
-          } else if (contC) {
-            const idx = slots.findIndex(s => s.c === contC || s.b === contC);
-            startBSlot = idx >= 0 ? (idx + Math.max(0, nSlots - 2)) % nSlots : 0;
+            let firstFri = 1;
+            while (firstFri <= info.daysCount && info.dow[firstFri] !== 5) firstFri++;
+            const manualSlot = ((parseInt(STATE.rotStartMode, 10) % nSlots) + nSlots) % nSlots;
+            const baseSlot = getBaseSlotBForDate(year, month, firstFri, nSlots);
+            return (((manualSlot - baseSlot) % nSlots) + nSlots) % nSlots;
           }
-          return { contB, contC, startBSlot };
+
+          const curKey = monthKey(year, month);
+          const prevKeys = Object.keys(DB.months)
+            .filter(k => k < curKey && DB.months[k] && typeof DB.months[k].rotationPhaseOffset === "number")
+            .sort();
+          if (prevKeys.length > 0) {
+            const lastSavedOffset = DB.months[prevKeys[prevKeys.length - 1]].rotationPhaseOffset;
+            return ((lastSavedOffset % nSlots) + nSlots) % nSlots;
+          }
+          return 0;
+        }
+
+        function buildMonthRotationPlan(info, slots, phaseOffset) {
+          const nSlots = slots.length || 5;
+          const bPrefByDay = {};
+          const cPrefByDay = {};
+          const bSlotByDay = {};
+          const cSlotByDay = {};
+
+          for (let d = 1; d <= info.daysCount; d++) {
+            const bSlot = (getBaseSlotBForDate(info.year, info.month, d, nSlots) + phaseOffset) % nSlots;
+            const cSlot = (getBaseSlotCForDate(info.year, info.month, d, nSlots) + phaseOffset) % nSlots;
+            bSlotByDay[d] = bSlot;
+            cSlotByDay[d] = cSlot;
+            bPrefByDay[d] = slots[bSlot].b;
+            cPrefByDay[d] = slots[cSlot].c;
+          }
+
+          return { bPrefByDay, cPrefByDay, bSlotByDay, cSlotByDay };
         }
 
         function canTakeShift(empName, day, shift, info, grid, locks, prevEnd, strictCtoA = true) {
@@ -1866,31 +1904,15 @@
           const nSlots = slots.length || 5;
           const info = getMonthInfo(year, month);
           const ytdOther = getYtdYellowCounts(year, month);
-          const { contB, contC, startBSlot } = detectInitialRotationSlots(info, prevEnd);
+
+          // Wyznacz niezmienny zegar rotacji 5-tygodniowej (niezależny od podmian na końcu poprzedniego miesiąca)
+          const phaseOffset = resolveRotationPhaseOffset(year, month, nSlots);
+          STATE.rotationPhaseOffset = phaseOffset;
+          const { bPrefByDay, cPrefByDay } = buildMonthRotationPlan(info, slots, phaseOffset);
 
           const totalYellowSlots = info.yellowDays.size * 3;
           const targetMaxYellow = Math.ceil(totalYellowSlots / employees.length);
           const optimalSpread = totalYellowSlots % employees.length === 0 ? 0 : 1;
-
-          const bPrefByDay = {}, cPrefByDay = {};
-          let curBSlot = startBSlot;
-          let firstFri = 1;
-          while (firstFri <= info.daysCount && info.dow[firstFri] !== 5) firstFri++;
-          for (let d = 1; d < firstFri; d++) bPrefByDay[d] = contB || slots[(startBSlot + 1) % nSlots].b;
-          for (let d = firstFri; d <= info.daysCount; d++) {
-            if (d > firstFri && info.dow[d] === 5) curBSlot = (curBSlot + nSlots - 1) % nSlots;
-            bPrefByDay[d] = slots[curBSlot].b;
-          }
-
-          let firstSat = 1;
-          while (firstSat <= info.daysCount && info.dow[firstSat] !== 6) firstSat++;
-          for (let d = 1; d < firstSat; d++) cPrefByDay[d] = contC || slots[(startBSlot + Math.min(2, nSlots - 1)) % nSlots].c;
-          let curCSlot = contB ? slots.findIndex(s => s.b === contB) : (startBSlot + 1) % nSlots;
-          if (curCSlot < 0) curCSlot = (startBSlot + 1) % nSlots;
-          for (let d = firstSat; d <= info.daysCount; d++) {
-            if (d > firstSat && info.dow[d] === 6) curCSlot = (curCSlot + nSlots - 1) % nSlots;
-            cPrefByDay[d] = slots[curCSlot].c;
-          }
 
           const overrides = STATE.planL4Overrides || {};
           for (let d = 1; d <= info.daysCount; d++) {
@@ -1902,6 +1924,15 @@
             if (origC && ((locks[origC] || {})[d] === "L4") && overrides[origC] && overrides[origC].subEmp && overrides[origC].subEmp !== "AUTO" && overrides[origC].subEmp !== "MANUAL") {
               cPrefByDay[d] = overrides[origC].subEmp;
             }
+          }
+
+          const plannedRotYellowByEmp = Object.fromEntries(employees.map(e => [e.name, []]));
+          for (let d = 1; d <= info.daysCount; d++) {
+            if (!info.yellowDays.has(d)) continue;
+            const pb = bPrefByDay[d];
+            const pc = cPrefByDay[d];
+            if (pb && plannedRotYellowByEmp[pb]) plannedRotYellowByEmp[pb].push(d);
+            if (pc && plannedRotYellowByEmp[pc] && pc !== pb) plannedRotYellowByEmp[pc].push(d);
           }
 
           let bestGrid = null, bestAudit = null, bestScore = Infinity;
@@ -1933,8 +1964,19 @@
               }
             }
 
+            // Ochrona końcówki miesiąca (2 ostatnie dni nie są zabierane właścicielowi slotu dla wyrównania dni wolnych)
+            function shouldYieldYellowForFairness(empName, day) {
+              if (!info.yellowDays.has(day)) return false;
+              if (day >= info.daysCount - 1) return false;
+              const desiredMin = Math.max(targetMaxYellow, reqZCount[empName] || 0);
+              if (yellowCount[empName] >= desiredMin) return true;
+              const futurePlanned = (plannedRotYellowByEmp[empName] || []).filter(yd => yd > day).length;
+              return (yellowCount[empName] + 1 + futurePlanned) > desiredMin;
+            }
+
             for (let d = 1; d <= info.daysCount; d++) {
               const isYellow = info.yellowDays.has(d);
+              const isBoundaryDay = d >= info.daysCount - 1;
 
               if (!employees.some(e => grid[e.name][d] === "C")) {
                 const prefC = cPrefByDay[d];
@@ -1943,10 +1985,12 @@
                   const cands = employees.filter(e => canTakeShift(e.name, d, "C", info, grid, locks, prevEnd, true))
                     .sort((a, b) => {
                       let sa = 0, sb = 0;
-                      const aOver = isYellow && yellowCount[a.name] >= targetMaxYellow && reqZCount[a.name] <= yellowCount[a.name];
-                      const bOver = isYellow && yellowCount[b.name] >= targetMaxYellow && reqZCount[b.name] <= yellowCount[b.name];
-                      if (a.name === prefC) sa -= aOver ? 10 : 120;
-                      if (b.name === prefC) sb -= bOver ? 10 : 120;
+                      const aIsPref = a.name === prefC;
+                      const bIsPref = b.name === prefC;
+                      const aOver = aIsPref && shouldYieldYellowForFairness(a.name, d);
+                      const bOver = bIsPref && shouldYieldYellowForFairness(b.name, d);
+                      if (aIsPref) sa -= isBoundaryDay ? 260 : (aOver ? 10 : 120);
+                      if (bIsPref) sb -= isBoundaryDay ? 260 : (bOver ? 10 : 120);
                       if (a.role === "rotC" && isYellow) sa -= 18;
                       if (b.role === "rotC" && isYellow) sb -= 18;
                       if (a.role === "res") sa -= 24;
@@ -1979,10 +2023,12 @@
                   const cands = employees.filter(e => canTakeShift(e.name, d, "B", info, grid, locks, prevEnd, true))
                     .sort((a, b) => {
                       let sa = 0, sb = 0;
-                      const aOver = isYellow && yellowCount[a.name] >= targetMaxYellow && reqZCount[a.name] <= yellowCount[a.name];
-                      const bOver = isYellow && yellowCount[b.name] >= targetMaxYellow && reqZCount[b.name] <= yellowCount[b.name];
-                      if (a.name === prefB) sa -= aOver ? 10 : 120;
-                      if (b.name === prefB) sb -= bOver ? 10 : 120;
+                      const aIsPref = a.name === prefB;
+                      const bIsPref = b.name === prefB;
+                      const aOver = aIsPref && shouldYieldYellowForFairness(a.name, d);
+                      const bOver = bIsPref && shouldYieldYellowForFairness(b.name, d);
+                      if (aIsPref) sa -= isBoundaryDay ? 260 : (aOver ? 10 : 120);
+                      if (bIsPref) sb -= isBoundaryDay ? 260 : (bOver ? 10 : 120);
                       if (a.role === "res") sa -= 26;
                       if (b.role === "res") sb -= 26;
                       if (a.role === "lead") sa += 220;
@@ -2396,20 +2442,22 @@
           table.innerHTML = html;
 
           const kpiPills = document.getElementById("kpi-pills");
+          const rotPlanPreview = buildMonthRotationPlan(info, model.slots, resolveRotationPhaseOffset(STATE.year, STATE.month, model.slots.length || 5));
           const pillNorm = `<span class="px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-800 border border-slate-200">Norma: ${info.norma} dni (${info.norma * 8}h)${info.satHolidayCount > 0 ? ` • +${info.satHolidayCount}×W` : ""}</span>`;
-          const pillPrev = `<span class="px-3 py-1 rounded-full text-xs font-semibold bg-white text-slate-600 border border-slate-200">Ciągłość po: ${STATE.prevEndLabel}</span>`;
+          const pillClock = `<span class="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-900 border border-emerald-200" title="Stały zegar 5-tygodniowej rotacji — nie rozjeżdża się przez zastępstwa ani L4">⏱ Zegar 1.${String(info.month).padStart(2, "0")}: B=${rotPlanPreview.bPrefByDay[1]}, C=${rotPlanPreview.cPrefByDay[1]}</span>`;
+          const pillPrev = `<span class="px-3 py-1 rounded-full text-xs font-semibold bg-white text-slate-600 border border-slate-200">Ciągłość KP po: ${STATE.prevEndLabel}</span>`;
 
           if (STATE.isEmptySheet) {
             const lockCount = employees.reduce((acc, e) => acc + Object.keys(STATE.locks[e.name] || {}).length, 0);
-            kpiPills.innerHTML = `<span class="px-3 py-1 rounded-full text-xs font-extrabold bg-blue-100 text-blue-900 border border-blue-300">📝 Pusty arkusz (prośby: ${lockCount})</span>` + pillNorm + pillPrev;
+            kpiPills.innerHTML = `<span class="px-3 py-1 rounded-full text-xs font-extrabold bg-blue-100 text-blue-900 border border-blue-300">📝 Pusty arkusz (prośby: ${lockCount})</span>` + pillNorm + pillClock + pillPrev;
           } else {
             const ok = audit.totalErrors === 0;
             const pillErr = ok
               ? `<span class="px-3 py-1 rounded-full text-xs font-extrabold bg-emerald-100 text-emerald-900 border border-emerald-300">✓ 0 błędów KP</span>`
               : `<span class="px-3 py-1 rounded-full text-xs font-extrabold bg-red-100 text-red-900 border border-red-300">✕ Błędy KP: ${audit.totalErrors}</span>`;
             const pillYellow = `<span class="px-3 py-1 rounded-full text-xs font-bold ${audit.spread <= 1 ? "bg-blue-50 text-blue-900 border-blue-200" : "bg-amber-50 text-amber-900 border-amber-200"} border">Dni wolne: ${audit.minY}–${audit.maxY} (rozstrzał ${audit.spread})</span>`;
-            const pillSym = `<span class="px-3 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-900 border border-indigo-200">Symetria Z/W: maks. ${audit.maxOffPerDay}/dzień</span>`;
-            kpiPills.innerHTML = pillErr + pillYellow + pillSym + pillNorm + pillPrev;
+            const pillSym = `<span class="px-3 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-900 border border-indigo-200">Symetria Z/W: maks. ${audit.maxOffPerDay}/dzień • Zm A rob.: ${audit.minWkdA}–${audit.maxWkdA}</span>`;
+            kpiPills.innerHTML = pillErr + pillYellow + pillSym + pillNorm + pillClock + pillPrev;
           }
 
           const errBox = document.getElementById("audit-errors-box");
@@ -2679,7 +2727,8 @@
         }
 
         function openMonth(year, month, notify = true) {
-          const { employees } = getTeamModel();
+          const { employees, slots } = getTeamModel();
+          const nSlots = slots.length || 5;
           STATE.year = year; STATE.month = month; STATE.swapFirst = null; STATE.undoStack = []; STATE.requestWarnings = [];
           document.getElementById("sel-year").value = String(year);
           document.getElementById("sel-month").value = String(month);
@@ -2695,6 +2744,11 @@
             STATE.lockBackups = {};
             for (const e of employees) { if (!STATE.locks[e.name]) STATE.locks[e.name] = {}; STATE.lockBackups[e.name] = {}; }
             STATE.status = saved.status || "roboczy"; STATE.isEmptySheet = Boolean(saved.isEmptySheet);
+            STATE.rotStartMode = saved.rotStartMode || "auto";
+            document.getElementById("sel-rot-start").value = STATE.rotStartMode;
+            STATE.rotationPhaseOffset = typeof saved.rotationPhaseOffset === "number"
+              ? saved.rotationPhaseOffset
+              : resolveRotationPhaseOffset(year, month, nSlots);
             setMode(STATE.status === "obowiazujacy" ? "manual" : "requests");
             renderAll();
             if (notify) showToast(`Wczytano zapisany plan: ${MONTH_NAMES_PL[month]} ${year}.`);
@@ -2702,6 +2756,7 @@
             STATE.status = "roboczy"; STATE.isEmptySheet = true; STATE.grid = createEmptyGrid(info.daysCount);
             resetLocks(); STATE.variantSeed = 0; STATE.rotStartMode = "auto";
             document.getElementById("sel-rot-start").value = "auto";
+            STATE.rotationPhaseOffset = resolveRotationPhaseOffset(year, month, nSlots);
             setMode("requests"); renderAll();
             if (notify) showToast(`Otwarto pusty arkusz: ${MONTH_NAMES_PL[month]} ${year}. Zaznacz prośby i kliknij „▶ Generuj miesiąc”.`);
           }
@@ -2737,10 +2792,12 @@
           document.getElementById("sel-rot-start").value = "auto"; setMode("requests");
           if (presetName === "jan2027") openMonth(2027, 1, true);
           else if (presetName === "may2027_holiday") {
+            const { slots } = getTeamModel();
             STATE.year = 2027; STATE.month = 5; STATE.isEmptySheet = true; STATE.requestWarnings = [];
             const info = getMonthInfo(2027, 5);
             STATE.grid = createEmptyGrid(info.daysCount); resetLocks();
-            STATE.rotStartMode = "2"; document.getElementById("sel-rot-start").value = "2";
+            STATE.rotStartMode = "auto"; document.getElementById("sel-rot-start").value = "auto";
+            STATE.rotationPhaseOffset = resolveRotationPhaseOffset(2027, 5, slots.length || 5);
             const resolved = resolvePrevEndFor(2027, 5);
             STATE.prevEnd = resolved.prevEnd; STATE.prevEndLabel = resolved.label;
             document.getElementById("sel-year").value = "2027"; document.getElementById("sel-month").value = "5";
@@ -2844,6 +2901,214 @@
             showToast(`Pobrano grafikę ${a.download} (300 DPI).`);
           } catch (err) {
             showToast("Błąd eksportu PNG: " + err.message, true);
+          }
+        }
+
+        function colLetter(n) {
+          let s = "";
+          while (n > 0) {
+            const rem = (n - 1) % 26;
+            s = String.fromCharCode(65 + rem) + s;
+            n = Math.floor((n - 1) / 26);
+          }
+          return s;
+        }
+
+        async function exportExcel() {
+          const { employees } = getTeamModel();
+          const info = getMonthInfo(STATE.year, STATE.month);
+          const audit = auditSchedule(info, STATE.grid, STATE.locks, STATE.prevEnd);
+          const ytdOther = getYtdYellowCounts(STATE.year, STATE.month);
+          const baseFile = `PLAN_PRACY_${MONTH_NAMES_PL[info.month]}_${info.year}_DEMO`;
+
+          if (typeof window.ExcelJS === "undefined") {
+            const htmlTable = document.getElementById("schedule-table").outerHTML;
+            const xlsHtml = `<html><head><meta charset="UTF-8"><style>table{border-collapse:collapse;}th,td{border:1px solid #000;text-align:center;font-family:Arial;font-size:10pt;padding:4px;}.hdr-saturday{background:#2E7D32;color:#fff;font-weight:bold;}.hdr-sunday-holiday{background:#B71C1C;color:#fff;font-weight:bold;}.hdr-workday{background:#E0E0E0;font-weight:bold;}.cell-yellow{background:#EFEFA0;}.code-u{background:#E3F2FD;color:#0D47A1;font-weight:bold;}.code-l4{background:#FFEDD5;color:#9A3412;font-weight:bold;}.code-w-sat{background:#BBDEFB;color:#0D47A1;font-weight:bold;}.code-zx{color:#1A237E;font-weight:bold;}</style></head><body><h2>PLAN PRACY ${MONTH_NAMES_PL[info.month]} ${info.year} r.</h2>${htmlTable}<p style="font-size:8pt;color:#666;">Z-2 Knurów • WERSJA POKAZOWA • Made By Krystian Kowolik 2026</p></body></html>`;
+            const blob = new Blob(["\uFEFF" + xlsHtml], { type: "application/vnd.ms-excel;charset=utf-8" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url; a.download = `${baseFile}.xls`;
+            document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+            showToast(`Pobrano arkusz offline ${baseFile}.xls.`);
+            return;
+          }
+
+          try {
+            const wb = new window.ExcelJS.Workbook();
+            wb.creator = "Krystian Kowolik";
+            wb.created = new Date();
+            const ws = wb.addWorksheet("Plan Pracy", {
+              pageSetup: { orientation: "landscape", paperSize: 9, fitToPage: true, fitToWidth: 1, fitToHeight: 1 }
+            });
+
+            const lastCol = colLetter(info.daysCount + 2);
+            ws.mergeCells(`A1:${lastCol}1`);
+            ws.getCell("A1").value = `PLAN PRACY ${MONTH_NAMES_PL[info.month]} ${info.year} r.`;
+            ws.getCell("A1").font = { name: "Arial", size: 14, bold: true };
+            ws.getCell("A1").alignment = { horizontal: "center", vertical: "center" };
+            ws.getRow(1).height = 24;
+
+            ws.mergeCells(`A2:${lastCol}2`);
+            ws.getCell("A2").value = `Z-2 Knurów | Norma: ${info.norma} dni (${info.norma * 8} godz.) | A 6:00-14:00, B 14:00-22:00, C 22:00-6:00`;
+            ws.getCell("A2").font = { name: "Arial", size: 9, italic: true, color: { argb: "FF424242" } };
+            ws.getCell("A2").alignment = { horizontal: "center", vertical: "center" };
+            ws.getRow(2).height = 16;
+
+            const borderThin = {
+              top: { style: "thin", color: { argb: "FF000000" } },
+              bottom: { style: "thin", color: { argb: "FF000000" } },
+              left: { style: "thin", color: { argb: "FF000000" } },
+              right: { style: "thin", color: { argb: "FF000000" } }
+            };
+
+            const hdrRow = ws.getRow(3);
+            hdrRow.height = 22;
+            const cLpHdr = hdrRow.getCell(1);
+            cLpHdr.value = "Lp.";
+            cLpHdr.font = { name: "Arial", size: 10, bold: true };
+            cLpHdr.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE0E0E0" } };
+            cLpHdr.alignment = { horizontal: "center", vertical: "center" };
+            cLpHdr.border = borderThin;
+
+            const cNameHdr = hdrRow.getCell(2);
+            cNameHdr.value = "NAZWISKO";
+            cNameHdr.font = { name: "Arial", size: 10, bold: true };
+            cNameHdr.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE0E0E0" } };
+            cNameHdr.alignment = { horizontal: "left", vertical: "center" };
+            cNameHdr.border = borderThin;
+
+            for (let d = 1; d <= info.daysCount; d++) {
+              const cell = hdrRow.getCell(d + 2);
+              cell.value = d;
+              cell.alignment = { horizontal: "center", vertical: "center" };
+              cell.border = borderThin;
+              if (info.redDays.has(d)) {
+                cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFB71C1C" } };
+                cell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
+              } else if (info.saturdays.has(d)) {
+                cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF2E7D32" } };
+                cell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
+              } else {
+                cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFE0E0E0" } };
+                cell.font = { name: "Arial", size: 10, bold: true, color: { argb: "FF000000" } };
+              }
+            }
+
+            const firstEmpRow = 4;
+            const lastEmpRow = firstEmpRow + employees.length - 1;
+            employees.forEach((e, idx) => {
+              const r = ws.getRow(firstEmpRow + idx);
+              r.height = 20;
+              const lpc = r.getCell(1);
+              lpc.value = e.lp;
+              lpc.font = { name: "Arial", size: 10, bold: true, color: { argb: "FF475569" } };
+              lpc.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF8FAFC" } };
+              lpc.alignment = { horizontal: "center", vertical: "center" };
+              lpc.border = borderThin;
+
+              const nc = r.getCell(2);
+              nc.value = e.name;
+              nc.font = { name: "Arial", size: 10, bold: true };
+              nc.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFF5F5F5" } };
+              nc.alignment = { horizontal: "left", vertical: "center" };
+              nc.border = borderThin;
+
+              for (let d = 1; d <= info.daysCount; d++) {
+                const val = (STATE.grid[e.name] && STATE.grid[e.name][d]) || "";
+                const cell = r.getCell(d + 2);
+                cell.value = val || null;
+                cell.alignment = { horizontal: "center", vertical: "center" };
+                cell.border = borderThin;
+
+                let bg = info.yellowDays.has(d) ? "FFEFEFA0" : "FFFFFFFF", fg = "FF000000", sz = 10;
+                if (val === "U") { bg = "FFE3F2FD"; fg = "FF0D47A1"; }
+                else if (val === "L4") { bg = "FFFFEDD5"; fg = "FF9A3412"; }
+                else if (val === "W") { bg = "FFBBDEFB"; fg = "FF0D47A1"; }
+                else if (val === "BO" || val === "UO") { bg = "FFF3E5F5"; fg = "FF4A148C"; sz = 9; }
+                else if (val.startsWith("Z")) { fg = "FF1A237E"; sz = 9; }
+
+                cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: bg } };
+                cell.font = { name: "Arial", size: sz, bold: true, color: { argb: fg } };
+              }
+            });
+
+            const spacerRowIdx = lastEmpRow + 1;
+            ws.getRow(spacerRowIdx).height = 8;
+
+            ["A", "B", "C"].forEach((sh, sIdx) => {
+              const r = ws.getRow(spacerRowIdx + 1 + sIdx);
+              r.height = 20;
+              const lpc = r.getCell(1);
+              lpc.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFECEFF1" } };
+              lpc.border = borderThin;
+
+              const lc = r.getCell(2);
+              lc.value = `Zm ${sh}`;
+              lc.font = { name: "Arial", size: 10, bold: true };
+              lc.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFECEFF1" } };
+              lc.alignment = { horizontal: "left", vertical: "center" };
+              lc.border = borderThin;
+
+              for (let d = 1; d <= info.daysCount; d++) {
+                const cl = colLetter(d + 2);
+                const cell = r.getCell(d + 2);
+                const valNum = sh === "A" ? audit.zmA[d] : (sh === "B" ? audit.zmB[d] : audit.zmC[d]);
+                cell.value = { formula: `COUNTIF(${cl}${firstEmpRow}:${cl}${lastEmpRow},"${sh}")`, result: valNum };
+                cell.font = { name: "Arial", size: 10, bold: true };
+                cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FFECEFF1" } };
+                cell.alignment = { horizontal: "center", vertical: "center" };
+                cell.border = borderThin;
+              }
+            });
+
+            const footerRowIdx = spacerRowIdx + 5;
+            ws.mergeCells(`A${footerRowIdx}:${lastCol}${footerRowIdx}`);
+            ws.getCell(`A${footerRowIdx}`).value = "Z-2 Knurów  •  WERSJA POKAZOWA  •  Made By Krystian Kowolik 2026";
+            ws.getCell(`A${footerRowIdx}`).font = { name: "Arial", size: 8, italic: true, color: { argb: "FF64748B" } };
+            ws.getCell(`A${footerRowIdx}`).alignment = { horizontal: "right", vertical: "center" };
+
+            ws.getColumn(1).width = 5;
+            ws.getColumn(2).width = 17;
+            for (let d = 1; d <= info.daysCount; d++) ws.getColumn(d + 2).width = 4.6;
+            ws.views = [{ state: "frozen", xSplit: 2, ySplit: 3 }];
+
+            const ws2 = wb.addWorksheet("Audyt KP");
+            const h2 = ["Lp.", "Pracownik", `Norma (cel: ${info.norma})`, "Zm A", "Zm B", "Zm C", "Urlop U", "Chorobowe L4", "Dni wolne (mies.)", `Dni wolne (Rok ${STATE.year})`, "Odbiory Zx", "Max ciąg", "Status KP"];
+            const r2h = ws2.addRow(h2);
+            r2h.height = 24;
+            r2h.eachCell(c => {
+              c.font = { name: "Arial", size: 10, bold: true, color: { argb: "FFFFFFFF" } };
+              c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF263238" } };
+              c.alignment = { horizontal: "center", vertical: "center" };
+              c.border = borderThin;
+            });
+
+            audit.empStats.forEach(s => {
+              const zStr = s.zEntries.sort((a, b) => a.day - b.day).map(z => `Z${z.ref}(${z.day}.${String(info.month).padStart(2, "0")})`).join(", ");
+              const ytdSum = (ytdOther[s.name] || 0) + s.workedYellow.length;
+              const row = ws2.addRow([
+                s.lp, s.name, s.totalNorm, s.cntA, s.cntB, s.cntC, s.cntU, s.cntL4,
+                s.workedYellow.length, ytdSum, zStr || "-", s.maxStreak,
+                s.errors.length === 0 ? "OK" : `BŁĄD (${s.errors.length})`
+              ]);
+              row.height = 20;
+              row.eachCell((c, colN) => {
+                c.border = borderThin;
+                c.font = { name: "Arial", size: 10, bold: colN === 2 || colN === 13 };
+                c.alignment = { horizontal: (colN === 2 || colN === 11) ? "left" : "center", vertical: "center" };
+              });
+            });
+            [6, 17, 14, 8, 8, 8, 9, 13, 15, 16, 36, 10, 14].forEach((w, i) => { ws2.getColumn(i + 1).width = w; });
+
+            const buf = await wb.xlsx.writeBuffer();
+            const blob = new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement("a");
+            a.href = url; a.download = `${baseFile}.xlsx`;
+            document.body.appendChild(a); a.click(); document.body.removeChild(a); URL.revokeObjectURL(url);
+            showToast(`Wygenerowano arkusz Excel: ${baseFile}.xlsx.`);
+          } catch (err) {
+            showToast("Błąd eksportu Excel: " + err.message, true);
           }
         }
 
@@ -2988,7 +3253,12 @@
 
         document.getElementById("sel-month").addEventListener("change", (e) => openMonth(STATE.year, parseInt(e.target.value, 10), true));
         document.getElementById("sel-year").addEventListener("change", (e) => openMonth(parseInt(e.target.value, 10), STATE.month, true));
-        document.getElementById("sel-rot-start").addEventListener("change", (e) => { STATE.rotStartMode = e.target.value; });
+        document.getElementById("sel-rot-start").addEventListener("change", (e) => {
+          const { slots } = getTeamModel();
+          STATE.rotStartMode = e.target.value;
+          STATE.rotationPhaseOffset = resolveRotationPhaseOffset(STATE.year, STATE.month, slots.length || 5);
+          renderAll();
+        });
         document.getElementById("saved-months-bar").addEventListener("click", (e) => {
           const btn = e.target.closest("button[data-open-month]");
           if (btn) { const [y, m] = btn.dataset.openMonth.split("-"); openMonth(parseInt(y, 10), parseInt(m, 10), true); }
@@ -3008,6 +3278,13 @@
         document.getElementById("btn-next-month").addEventListener("click", advanceToNextMonth);
         document.querySelectorAll(".preset-btn").forEach(btn => btn.addEventListener("click", () => applyPreset(btn.dataset.preset)));
         document.getElementById("btn-undo").addEventListener("click", performUndo);
+        window.addEventListener("keydown", (e) => {
+          if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+            if (document.activeElement && (document.activeElement.tagName === "INPUT" || document.activeElement.tagName === "TEXTAREA")) return;
+            e.preventDefault();
+            performUndo();
+          }
+        });
 
         document.getElementById("btn-json-link").addEventListener("click", saveDBToJsonFile);
         document.getElementById("btn-json-load").addEventListener("click", loadDBFromJsonFile);
@@ -3021,7 +3298,7 @@
         });
 
         document.getElementById("btn-export-png").addEventListener("click", exportPNG);
-        document.getElementById("btn-export-xlsx").addEventListener("click", exportCSV);
+        document.getElementById("btn-export-xlsx").addEventListener("click", exportExcel);
         document.getElementById("btn-export-csv").addEventListener("click", exportCSV);
         document.getElementById("btn-print").addEventListener("click", () => window.print());
         document.getElementById("btn-close-toast").addEventListener("click", () => document.getElementById("toast").classList.add("hidden"));
