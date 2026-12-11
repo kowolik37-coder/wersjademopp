@@ -197,23 +197,43 @@
           <label for="gate-pin-input" class="block text-xs font-extrabold uppercase tracking-wide text-slate-600">
             Kod dostępu autora (PIN prezentacyjny)
           </label>
-          <input id="gate-pin-input" type="password" inputmode="numeric" maxlength="12" placeholder="Wpisz PIN..."
+          <input id="gate-pin-input" type="password" inputmode="text" maxlength="20" placeholder="Wpisz PIN..."
             class="w-full px-4 py-3 rounded-xl border-2 border-slate-300 text-center text-lg font-extrabold tracking-[0.35em] text-slate-900 focus:outline-none focus:border-emerald-600" />
           <div id="gate-error-msg" class="hidden text-xs font-bold text-red-700 bg-red-50 border border-red-200 rounded-lg px-3 py-2 text-center"></div>
+          <div id="gate-success-msg" class="hidden text-xs font-bold text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2 text-center"></div>
           <button id="btn-unlock-app" type="button"
             class="w-full py-3 rounded-xl bg-emerald-700 hover:bg-emerald-800 active:scale-[0.99] text-white text-sm font-extrabold shadow-md transition cursor-pointer">
             🔓 Odblokuj aplikację
           </button>
         </div>
 
-        <div id="gate-expired-box" class="hidden p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 space-y-1.5">
+        <div id="gate-expired-box" class="hidden p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-900 space-y-2.5">
           <div class="font-extrabold text-sm">⛔ Licencja wersji pokazowej wygasła</div>
           <p>Okres prezentacyjny tego pliku dobiegł końca. W celu uzyskania pełnej licencji lub nowej wersji skontaktuj się bezpośrednio z autorem.</p>
+          <div id="gate-ext-box" class="pt-2.5 border-t border-red-200/80 space-y-2">
+            <label for="gate-ext-input" class="block text-[11px] font-bold text-red-800">
+              Posiadasz kod przedłużający wersję próbną?
+            </label>
+            <div class="flex items-center gap-2">
+              <input id="gate-ext-input" type="password" inputmode="text" maxlength="20" placeholder="Wpisz kod..."
+                class="flex-1 px-3 py-2 rounded-lg border border-red-300 bg-white text-xs font-bold text-slate-900 focus:outline-none focus:border-emerald-600" />
+              <button id="btn-extend-license" type="button"
+                class="px-3 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-extrabold transition cursor-pointer shrink-0">
+                Aktywuj przedłużenie
+              </button>
+            </div>
+            <div id="gate-ext-error-msg" class="hidden text-[11px] font-bold text-red-700"></div>
+          </div>
         </div>
 
-        <div class="pt-3 border-t border-slate-100 text-center text-[11px] text-slate-500">
-          Wszelkie prawa zastrzeżone • <strong>Made By Krystian Kowolik 2026</strong><br/>
-          <span class="text-[10px] text-slate-400">Kopiowanie, dekompilacja oraz rozpowszechnianie bez zgody autora zabronione.</span>
+        <div class="pt-3 border-t border-slate-100 text-center text-[11px] text-slate-500 space-y-1.5">
+          <div>
+            Wszelkie prawa zastrzeżone • <strong>Made By Krystian Kowolik 2026</strong><br/>
+            <span class="text-[10px] text-slate-400">Kopiowanie, dekompilacja oraz rozpowszechnianie bez zgody autora zabronione.</span>
+          </div>
+          <p class="text-[10px] text-slate-400 leading-snug pt-1 border-t border-slate-100">
+            Wersja demo: dla rozwoju i poprawy działania aplikacji zbierane są wyłącznie podstawowe dane telemetryczne (wejścia i generacje planu) — bez danych osobowych ani zawartości pliku JSON.
+          </p>
         </div>
       </div>
     </div>
@@ -721,12 +741,16 @@
 
       // =======================================================================
       // WZMOCNIONA OCHRONA KRYPTOGRAFICZNA (SHA-256 + SÓL + MASKOWANY KLUCZ)
-      // Kod PIN nie występuje nigdzie w pliku w formie jawnej.
+      // Kod PIN oraz kod przedłużający nie występują nigdzie w pliku w formie jawnej.
       // =======================================================================
-      const DEMO_EXPIRES_DATE = "2026-12-31";
+      const DEMO_EXPIRES_BASE = "2026-12-31";
+      const DEMO_EXPIRES_EXTENDED = "2027-01-31";
+      const DEMO_EXT_STORAGE_KEY = "z2_knurow_demo_ext_until";
       const CRYPTO_SALT = "Z2-KNUROW-KRYSTIAN-KOWOLIK-2026-PRO-LOCK";
       // Zamaskowane bajty klucza autoryzacji (XOR 0x5A)
       const MASKED_KEY_BYTES = [99, 98, 99, 104];
+      // Zamaskowane bajty kodu przedłużającego (XOR 0x5A)
+      const MASKED_EXT_BYTES = [56, 53, 61, 62, 59, 52];
 
       // Wyliczenie SHA-256 (WebCrypto z deterministycznym fallbackiem dla file://)
       async function sha256Hex(str) {
@@ -778,10 +802,33 @@
         return H.map(v => (v >>> 0).toString(16).padStart(8, "0")).join("");
       }
 
-      function isLicenseExpired() {
+      function getTodayStr() {
         const now = new Date();
-        const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-        return todayStr > DEMO_EXPIRES_DATE;
+        return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+      }
+
+      function getActiveExpiryDate() {
+        try {
+          if (localStorage.getItem(DEMO_EXT_STORAGE_KEY) === DEMO_EXPIRES_EXTENDED) {
+            return DEMO_EXPIRES_EXTENDED;
+          }
+        } catch (_) {}
+        return DEMO_EXPIRES_BASE;
+      }
+
+      function isLicenseExpired() {
+        return getTodayStr() > getActiveExpiryDate();
+      }
+
+      async function verifyExtendCode(val) {
+        const normalized = (val || "").trim().toLowerCase();
+        if (!normalized) return false;
+        const expectedExt = MASKED_EXT_BYTES.map(b => String.fromCharCode(b ^ 0x5A)).join("");
+        const [digest, expectedDigest] = await Promise.all([
+          sha256Hex(`${CRYPTO_SALT}:EXT:${normalized}`),
+          sha256Hex(`${CRYPTO_SALT}:EXT:${expectedExt}`)
+        ]);
+        return digest === expectedDigest;
       }
 
       // Blokada skrótów klawiszowych podglądu źródła i zapisu strony
@@ -802,18 +849,41 @@
       const appRoot = document.getElementById("app-root");
       const pinInput = document.getElementById("gate-pin-input");
       const errMsg = document.getElementById("gate-error-msg");
+      const successMsg = document.getElementById("gate-success-msg");
       const expiryBadge = document.getElementById("gate-expiry-badge");
       const gateFormBox = document.getElementById("gate-form-box");
       const gateExpiredBox = document.getElementById("gate-expired-box");
+      const gateExtBox = document.getElementById("gate-ext-box");
+      const gateExtInput = document.getElementById("gate-ext-input");
+      const gateExtErrMsg = document.getElementById("gate-ext-error-msg");
 
+      function updateGateLicenseUI() {
+        const activeExp = getActiveExpiryDate();
+        const isExtended = activeExp === DEMO_EXPIRES_EXTENDED;
+        if (isLicenseExpired()) {
+          expiryBadge.textContent = `WYGASŁA (${activeExp})`;
+          expiryBadge.className = "font-extrabold text-red-700";
+          gateFormBox.classList.add("hidden");
+          gateExpiredBox.classList.remove("hidden");
+          if (getTodayStr() > DEMO_EXPIRES_EXTENDED) {
+            gateExtBox.classList.add("hidden");
+          } else {
+            gateExtBox.classList.remove("hidden");
+          }
+        } else {
+          expiryBadge.textContent = isExtended
+            ? `Aktywna do ${activeExp} (przedłużona)`
+            : `Aktywna do ${activeExp}`;
+          expiryBadge.className = "font-extrabold text-emerald-800";
+          gateExpiredBox.classList.add("hidden");
+          gateFormBox.classList.remove("hidden");
+        }
+      }
+
+      updateGateLicenseUI();
       if (isLicenseExpired()) {
-        expiryBadge.textContent = `WYGASŁA (${DEMO_EXPIRES_DATE})`;
-        expiryBadge.className = "font-extrabold text-red-700";
-        gateFormBox.classList.add("hidden");
-        gateExpiredBox.classList.remove("hidden");
         logDemoEvent("OTWARCIE_LICENCJA_WYGASLA");
       } else {
-        expiryBadge.textContent = `Aktywna do ${DEMO_EXPIRES_DATE}`;
         logDemoEvent("OTWARCIE_STRONY");
       }
 
@@ -824,6 +894,20 @@
         if (isLicenseExpired()) return;
         const val = (pinInput.value || "").trim();
         if (!val) return;
+
+        // Sprawdzenie, czy wpisano kod przedłużający wersję próbną
+        if (await verifyExtendCode(val)) {
+          try { localStorage.setItem(DEMO_EXT_STORAGE_KEY, DEMO_EXPIRES_EXTENDED); } catch (_) {}
+          updateGateLicenseUI();
+          errMsg.classList.add("hidden");
+          successMsg.textContent = "✓ Wersja próbna została przedłużona do 31.01.2027. Wpisz teraz PIN dostępu, aby wejść.";
+          successMsg.classList.remove("hidden");
+          pinInput.value = "";
+          pinInput.focus();
+          logDemoEvent("PRZEDLUZENIE_DEMO", "kod_aktywowany -> do 2027-01-31");
+          return;
+        }
+
         const expectedSecret = MASKED_KEY_BYTES.map(b => String.fromCharCode(b ^ 0x5A)).join("");
         const [digest, expectedDigest] = await Promise.all([
           sha256Hex(`${CRYPTO_SALT}:${val}`),
@@ -832,6 +916,7 @@
         if (digest !== expectedDigest) {
           failedAttempts++;
           logDemoEvent("PIN_BLEDNY", `próba #${failedAttempts}`);
+          successMsg.classList.add("hidden");
           errMsg.textContent = failedAttempts >= 3
             ? `Nieprawidłowy kod PIN (próba ${failedAttempts}). Dostęp chroniony.`
             : "Nieprawidłowy kod PIN. Dostęp zabroniony.";
@@ -843,12 +928,36 @@
         failedAttempts = 0;
         logDemoEvent("PIN_POPRAWNY");
         errMsg.classList.add("hidden");
+        successMsg.classList.add("hidden");
         pinInput.value = "";
         gateScreen.classList.add("hidden");
         appRoot.classList.remove("hidden");
         if (!appInitialized) {
           appInitialized = true;
           await bootPlannerApp();
+        }
+      }
+
+      async function tryExtendAfterExpiry() {
+        if (getTodayStr() > DEMO_EXPIRES_EXTENDED) return;
+        const val = (gateExtInput.value || "").trim();
+        if (!val) return;
+        if (await verifyExtendCode(val)) {
+          try { localStorage.setItem(DEMO_EXT_STORAGE_KEY, DEMO_EXPIRES_EXTENDED); } catch (_) {}
+          gateExtErrMsg.classList.add("hidden");
+          gateExtInput.value = "";
+          updateGateLicenseUI();
+          errMsg.classList.add("hidden");
+          successMsg.textContent = "✓ Wersja próbna została przedłużona do 31.01.2027. Wpisz teraz PIN dostępu, aby wejść.";
+          successMsg.classList.remove("hidden");
+          pinInput.focus();
+          logDemoEvent("PRZEDLUZENIE_DEMO", "po_wygasnieciu -> do 2027-01-31");
+        } else {
+          gateExtErrMsg.textContent = "Nieprawidłowy kod przedłużający.";
+          gateExtErrMsg.classList.remove("hidden");
+          gateExtInput.value = "";
+          gateExtInput.focus();
+          logDemoEvent("PRZEDLUZENIE_BLEDNY_KOD");
         }
       }
 
@@ -859,10 +968,18 @@
           tryUnlock();
         }
       });
+      document.getElementById("btn-extend-license").addEventListener("click", tryExtendAfterExpiry);
+      gateExtInput.addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          tryExtendAfterExpiry();
+        }
+      });
       document.getElementById("btn-lock-session").addEventListener("click", () => {
         logDemoEvent("BLOKADA_SESJI");
         appRoot.classList.add("hidden");
         gateScreen.classList.remove("hidden");
+        updateGateLicenseUI();
         pinInput.value = "";
         pinInput.focus();
       });
