@@ -166,6 +166,12 @@
 </head>
 <body class="bg-slate-900 text-slate-900 min-h-screen">
 
+  <!-- Komunikat dla parametru ?moje=1 / ?moje=0 -->
+  <div id="owner-flag-banner" class="no-print hidden fixed top-4 left-1/2 -translate-x-1/2 z-[100] px-4 py-2.5 rounded-xl bg-emerald-700 text-white text-xs sm:text-sm font-bold shadow-2xl border border-emerald-400 flex items-center gap-3">
+    <span id="owner-flag-text"></span>
+    <button type="button" onclick="document.getElementById('owner-flag-banner').classList.add('hidden')" class="px-1.5 py-0.5 rounded bg-white/20 hover:bg-white/30 text-xs font-extrabold cursor-pointer">✕</button>
+  </div>
+
   <!-- =======================================================================
        EKRAN AUTORYZACJI LICENCYJNEJ (BRAMKA PIN + KONTROLA DATY WAŻNOŚCI)
        ======================================================================= -->
@@ -659,6 +665,61 @@
       "use strict";
 
       // =======================================================================
+      // CICHA TELEMETRIA DO PRYWATNEGO ARKUSZA GOOGLE (WIDOCZNA TYLKO DLA AUTORA)
+      // =======================================================================
+      const TRACKER_URL = "https://script.google.com/macros/s/AKfycbyvoj91DddvqRUiJkk4AzGKSTCr5T3zqBuF7eHw6PFNHZpXlr_rEsjXN6m8XAmfryW7_Q/exec";
+      const TRACKER_SKIP_KEY = "pomin_logowanie_demo_z2";
+      const SESSION_ID = Math.random().toString(36).slice(2, 6).toUpperCase();
+      const throttleMap = {};
+
+      function showOwnerBanner(msg) {
+        const banner = document.getElementById("owner-flag-banner");
+        const txt = document.getElementById("owner-flag-text");
+        if (!banner || !txt) return;
+        txt.textContent = msg;
+        banner.classList.remove("hidden");
+        setTimeout(() => banner.classList.add("hidden"), 6000);
+      }
+
+      (function checkOwnerFlag() {
+        try {
+          const p = new URLSearchParams(window.location.search).get("moje");
+          if (p === "1") {
+            localStorage.setItem(TRACKER_SKIP_KEY, "1");
+            showOwnerBanner("Zapisano: to urządzenie nie będzie już wysyłać logów aktywności.");
+          } else if (p === "0") {
+            localStorage.removeItem(TRACKER_SKIP_KEY);
+            showOwnerBanner("Przywrócono: to urządzenie ponownie wysyła logi (tryb testowy).");
+          }
+        } catch (_) {}
+      })();
+
+      function logDemoEvent(akcja, szczegoly = "") {
+        try {
+          if (localStorage.getItem(TRACKER_SKIP_KEY) === "1") return;
+          const zdarzenie = szczegoly ? `${akcja} | ${szczegoly}` : akcja;
+          fetch(TRACKER_URL, {
+            method: "POST",
+            mode: "no-cors",
+            keepalive: true,
+            headers: { "Content-Type": "text/plain;charset=utf-8" },
+            body: JSON.stringify({
+              zdarzenie: zdarzenie,
+              agent: navigator.userAgent || "",
+              ekran: `${window.screen.width}x${window.screen.height} | sesja:${SESSION_ID}`
+            })
+          }).catch(() => {});
+        } catch (_) {}
+      }
+
+      function logDemoEventThrottled(throttleKey, akcja, szczegoly = "", delayMs = 2500) {
+        const now = Date.now();
+        if (throttleMap[throttleKey] && (now - throttleMap[throttleKey]) < delayMs) return;
+        throttleMap[throttleKey] = now;
+        logDemoEvent(akcja, szczegoly);
+      }
+
+      // =======================================================================
       // WZMOCNIONA OCHRONA KRYPTOGRAFICZNA (SHA-256 + SÓL + MASKOWANY KLUCZ)
       // Kod PIN nie występuje nigdzie w pliku w formie jawnej.
       // =======================================================================
@@ -750,8 +811,10 @@
         expiryBadge.className = "font-extrabold text-red-700";
         gateFormBox.classList.add("hidden");
         gateExpiredBox.classList.remove("hidden");
+        logDemoEvent("OTWARCIE_LICENCJA_WYGASLA");
       } else {
         expiryBadge.textContent = `Aktywna do ${DEMO_EXPIRES_DATE}`;
+        logDemoEvent("OTWARCIE_STRONY");
       }
 
       let appInitialized = false;
@@ -768,6 +831,7 @@
         ]);
         if (digest !== expectedDigest) {
           failedAttempts++;
+          logDemoEvent("PIN_BLEDNY", `próba #${failedAttempts}`);
           errMsg.textContent = failedAttempts >= 3
             ? `Nieprawidłowy kod PIN (próba ${failedAttempts}). Dostęp chroniony.`
             : "Nieprawidłowy kod PIN. Dostęp zabroniony.";
@@ -777,6 +841,7 @@
           return;
         }
         failedAttempts = 0;
+        logDemoEvent("PIN_POPRAWNY");
         errMsg.classList.add("hidden");
         pinInput.value = "";
         gateScreen.classList.add("hidden");
@@ -795,6 +860,7 @@
         }
       });
       document.getElementById("btn-lock-session").addEventListener("click", () => {
+        logDemoEvent("BLOKADA_SESJI");
         appRoot.classList.add("hidden");
         gateScreen.classList.remove("hidden");
         pinInput.value = "";
@@ -967,6 +1033,7 @@
           pendingRegenAction: null
         };
 
+        function curPeriod() { return `${String(STATE.month).padStart(2, "0")}/${STATE.year}`; }
         function monthKey(y, m) { return `${y}-${String(m).padStart(2, "0")}`; }
         function prevYearMonth(y, m) { return m === 1 ? { year: y - 1, month: 12 } : { year: y, month: m - 1 }; }
 
@@ -1186,6 +1253,7 @@
               await writable.write(jsonText);
               await writable.close();
               updateFileStatusBadge();
+              logDemoEvent("ZAPISZ_JSON", `${curPeriod()} | mies:${Object.keys(DB.months).length}`);
               showToast(`Zapisano plan i ustawienia zespołu w ${JSON_FILE_HANDLE.name}. Od teraz kolejne zmiany zapisują się automatycznie.`);
               return;
             }
@@ -1203,6 +1271,7 @@
           a.click();
           document.body.removeChild(a);
           URL.revokeObjectURL(url);
+          logDemoEvent("ZAPISZ_JSON", `${curPeriod()} | pobrano | mies:${Object.keys(DB.months).length}`);
           showToast(`Pobrano plik baza_planow_z2e.json (${Object.keys(DB.months).length} mies.).`);
         }
 
@@ -1248,6 +1317,7 @@
             updateFileStatusBadge();
             renderRotationStartDropdown();
             renderSettingsTable();
+            logDemoEvent("WCZYTAJ_JSON", `${sourceName} | mies:${Object.keys(DB.months).length}`);
 
             const keys = Object.keys(DB.months).sort();
             const curKey = monthKey(STATE.year, STATE.month);
@@ -1263,6 +1333,9 @@
         }
 
         function switchMainTab(tabName) {
+          if (STATE.activeTab !== tabName) {
+            logDemoEvent(tabName === "settings" ? "ZAKLADKA_USTAWIENIA" : "ZAKLADKA_PLAN");
+          }
           STATE.activeTab = tabName;
           const btnSched = document.getElementById("nav-tab-schedule");
           const btnSett = document.getElementById("nav-tab-settings");
@@ -1881,7 +1954,6 @@
 
             const lockedOffYellow = [...info.yellowDays].filter(d => el[d] === "OFF" || el[d] === "U" || el[d] === "L4").length;
             const maxAvailYellow = totalYellowDays - lockedOffYellow;
-            const workedYellow = grid && grid[name] ? [...info.yellowDays].filter(d => isWorkShift(grid[name][d])).length : null;
             const satisfiedZ = grid && grid[name] ? reqZDays.filter(d => ((grid[name][d] || "").startsWith("Z") || grid[name][d] === "W")) : [];
             const missedZ = reqZDays.filter(d => !satisfiedZ.includes(d));
 
@@ -2266,6 +2338,7 @@
           STATE.swapFirst = null; STATE.requestWarnings = [];
           persistCurrentMonth();
           renderAll();
+          logDemoEventThrottled("undo", "COFNIJ_UNDO", curPeriod(), 1500);
           showToast("Cofnięto ostatnią zmianę.");
         }
 
@@ -2530,7 +2603,9 @@
                 delete STATE.lockBackups[empName][day];
               } else if (STATE.isEmptySheet) STATE.grid[empName][day] = "";
               if (!Object.values(STATE.locks[empName]).includes("L4") && STATE.planL4Overrides) delete STATE.planL4Overrides[empName];
-              persistCurrentMonth(); renderAll(); return;
+              persistCurrentMonth(); renderAll();
+              logDemoEventThrottled("req_gumka", "PROSBA_KOMORKA", `${curPeriod()} | pędzel:GUMKA`);
+              return;
             }
             if ((b === "U" || b === "BO" || b === "Z?" || b === "L4") && info.yellowDays.has(day)) {
               if (!isDrag) showToast(`Kod ${b} można zaznaczyć tylko w dzień roboczy.`, true);
@@ -2549,6 +2624,7 @@
             else if (["OFF", "Z?", "NO_A"].includes(b)) STATE.grid[empName][day] = "";
 
             persistCurrentMonth(); renderAll();
+            logDemoEventThrottled("req_" + b, "PROSBA_KOMORKA", `${curPeriod()} | pędzel:${b}`);
             const isRotEmp = empObj && (empObj.mode === "full" || empObj.mode === "half_b" || empObj.mode === "half_c");
             if (b === "L4" && isRotEmp && !isDrag && !(STATE.planL4Overrides && STATE.planL4Overrides[empName])) {
               openPlanL4SubstituteModal(empName);
@@ -2571,6 +2647,7 @@
             const e1 = STATE.swapFirst.emp, e2 = empName, tmp = STATE.grid[e1][day] || "";
             STATE.grid[e1][day] = STATE.grid[e2][day] || ""; STATE.grid[e2][day] = tmp; STATE.swapFirst = null;
             persistCurrentMonth(true); renderAll();
+            logDemoEvent("SZYBKA_ZAMIANA", `${curPeriod()} | dzień:${day}`);
             showToast(`Zamieniono zmiany dnia ${day}.${String(info.month).padStart(2, "0")} pomiędzy ${e1} i ${e2}.`);
             return;
           }
@@ -2585,6 +2662,7 @@
             if (!isDrag) pushUndo();
             STATE.grid[empName][day] = "L4";
             persistCurrentMonth(true); renderAll();
+            logDemoEvent("KOREKTA_L4", `${curPeriod()} | dzień:${day} | była:${oldVal || "-"}`);
             if ((oldVal === "B" || oldVal === "C" || (oldVal === "A" && info.yellowDays.has(day))) && !isDrag) {
               openL4SubstituteModal(empName, day, oldVal);
             }
@@ -2596,6 +2674,7 @@
           if (!isDrag) pushUndo();
           STATE.grid[empName][day] = mb;
           persistCurrentMonth(true); renderAll();
+          logDemoEventThrottled("man_" + mb, "KOREKTA_RECZNA", `${curPeriod()} | kod:${mb || "PUSTE"}`);
         }
 
         let activeL4Context = null;
@@ -2703,6 +2782,7 @@
             if (d !== day && STATE.grid[empName][d] === code) STATE.grid[empName][d] = "A";
           }
           STATE.grid[empName][day] = code;
+          logDemoEvent("WYBOR_ZX", `${curPeriod()} | ${code} w dniu ${day}`);
           closeZxModal(); persistCurrentMonth(true); renderAll();
         }
         function closeZxModal() { document.getElementById("modal-zx-picker").classList.add("hidden"); activeZxContext = null; }
@@ -2714,7 +2794,7 @@
           } else actionFn();
         }
 
-        function runSolver(showNotification = true, recordUndo = true) {
+        function runSolver(showNotification = true, recordUndo = true, triggerEvent = "GENERUJ_PLAN") {
           const { employees } = getTeamModel();
           if (recordUndo && Object.keys(STATE.grid).length > 0) pushUndo();
           const resolved = resolvePrevEndFor(STATE.year, STATE.month);
@@ -2723,6 +2803,7 @@
           STATE.grid = res.grid; STATE.isEmptySheet = false; STATE.requestWarnings = res.reqWarnings || [];
           for (const e of employees) STATE.lockBackups[e.name] = {};
           persistCurrentMonth(true); renderAll();
+          logDemoEvent(triggerEvent, `${curPeriod()} | błędy:${res.audit.totalErrors} | rozstrzał:${res.audit.spread} | ${res.elapsed}ms`);
           if (showNotification) showToast(res.message, !res.success);
         }
 
@@ -2764,7 +2845,10 @@
 
         function advanceToNextMonth() {
           if (!STATE.isEmptySheet) persistCurrentMonth(true);
-          openMonth(STATE.month === 12 ? STATE.year + 1 : STATE.year, STATE.month === 12 ? 1 : STATE.month + 1, true);
+          const nextY = STATE.month === 12 ? STATE.year + 1 : STATE.year;
+          const nextM = STATE.month === 12 ? 1 : STATE.month + 1;
+          logDemoEvent("NASTEPNY_MIESIAC", `${curPeriod()} -> ${String(nextM).padStart(2, "0")}/${nextY}`);
+          openMonth(nextY, nextM, true);
         }
 
         function resetToEmptySheet(clearLocksToo = false) {
@@ -2784,10 +2868,12 @@
             }
           }
           setMode("requests"); persistCurrentMonth(); renderAll();
+          logDemoEvent(clearLocksToo ? "WYCZYSC_PROSBY" : "PUSTY_ARKUSZ", curPeriod());
           showToast(clearLocksToo ? "Wyczyszczono prośby i przywrócono pusty arkusz." : "Wyczyszczono wygenerowane zmiany — prośby pozostały.");
         }
 
         function applyPreset(presetName) {
+          logDemoEvent("PRESET", presetName);
           STATE.variantSeed = 0; STATE.status = "roboczy"; STATE.rotStartMode = "auto";
           document.getElementById("sel-rot-start").value = "auto"; setMode("requests");
           if (presetName === "jan2027") openMonth(2027, 1, true);
@@ -2807,6 +2893,7 @@
         }
 
         function exportPNG() {
+          logDemoEvent("EKSPORT_PNG", curPeriod());
           try {
             const { employees } = getTeamModel();
             const info = getMonthInfo(STATE.year, STATE.month);
@@ -2922,6 +3009,7 @@
           const baseFile = `PLAN_PRACY_${MONTH_NAMES_PL[info.month]}_${info.year}_DEMO`;
 
           if (typeof window.ExcelJS === "undefined") {
+            logDemoEvent("EKSPORT_EXCEL", `${curPeriod()} | offline .xls`);
             const htmlTable = document.getElementById("schedule-table").outerHTML;
             const xlsHtml = `<html><head><meta charset="UTF-8"><style>table{border-collapse:collapse;}th,td{border:1px solid #000;text-align:center;font-family:Arial;font-size:10pt;padding:4px;}.hdr-saturday{background:#2E7D32;color:#fff;font-weight:bold;}.hdr-sunday-holiday{background:#B71C1C;color:#fff;font-weight:bold;}.hdr-workday{background:#E0E0E0;font-weight:bold;}.cell-yellow{background:#EFEFA0;}.code-u{background:#E3F2FD;color:#0D47A1;font-weight:bold;}.code-l4{background:#FFEDD5;color:#9A3412;font-weight:bold;}.code-w-sat{background:#BBDEFB;color:#0D47A1;font-weight:bold;}.code-zx{color:#1A237E;font-weight:bold;}</style></head><body><h2>PLAN PRACY ${MONTH_NAMES_PL[info.month]} ${info.year} r.</h2>${htmlTable}<p style="font-size:8pt;color:#666;">Z-2 Knurów • WERSJA POKAZOWA • Made By Krystian Kowolik 2026</p></body></html>`;
             const blob = new Blob(["\uFEFF" + xlsHtml], { type: "application/vnd.ms-excel;charset=utf-8" });
@@ -2933,6 +3021,7 @@
             return;
           }
 
+          logDemoEvent("EKSPORT_EXCEL", `${curPeriod()} | .xlsx`);
           try {
             const wb = new window.ExcelJS.Workbook();
             wb.creator = "Krystian Kowolik";
@@ -3113,6 +3202,7 @@
         }
 
         function exportCSV() {
+          logDemoEvent("EKSPORT_CSV", curPeriod());
           const { employees } = getTeamModel();
           const info = getMonthInfo(STATE.year, STATE.month);
           const audit = auditSchedule(info, STATE.grid, STATE.locks, STATE.prevEnd);
@@ -3154,6 +3244,7 @@
               }
               const oldName = item.name; item.name = trimmed;
               renameEmployeeEverywhere(oldName, trimmed); saveDBToLocalStorage(); renderSettingsTable(); renderRotationStartDropdown();
+              logDemoEventThrottled("sett_edit", "EDYCJA_USTAWIEN_ZESPOLU", "zmiana nazwiska");
             } else if (item && !trimmed) nameInput.value = item.name;
             return;
           }
@@ -3164,6 +3255,7 @@
               item.mode = modeSel.value;
               if (item.mode !== "half_b" && item.mode !== "half_c") item.partnerId = "";
               saveDBToLocalStorage(); renderSettingsTable(); renderRotationStartDropdown();
+              logDemoEventThrottled("sett_edit", "EDYCJA_USTAWIEN_ZESPOLU", `tryb:${item.mode}`);
             }
             return;
           }
@@ -3179,6 +3271,7 @@
                 if (item.mode === partnerItem.mode) partnerItem.mode = item.mode === "half_c" ? "half_b" : "half_c";
               }
               saveDBToLocalStorage(); renderSettingsTable(); renderRotationStartDropdown();
+              logDemoEventThrottled("sett_edit", "EDYCJA_USTAWIEN_ZESPOLU", "partner pół-rotacji");
             }
           }
         });
@@ -3191,6 +3284,7 @@
             if (idx >= 0 && targetIdx >= 0 && targetIdx < DB.teamConfig.length) {
               const tmp = DB.teamConfig[idx]; DB.teamConfig[idx] = DB.teamConfig[targetIdx]; DB.teamConfig[targetIdx] = tmp;
               saveDBToLocalStorage(); renderSettingsTable(); renderRotationStartDropdown();
+              logDemoEventThrottled("sett_edit", "EDYCJA_USTAWIEN_ZESPOLU", "kolejność");
             }
             return;
           }
@@ -3200,6 +3294,7 @@
             DB.teamConfig = DB.teamConfig.filter(m => m.id !== id);
             for (const m of DB.teamConfig) if (m.partnerId === id) m.partnerId = "";
             saveDBToLocalStorage(); renderSettingsTable(); renderRotationStartDropdown();
+            logDemoEvent("USUN_PRACOWNIKA", `osób:${DB.teamConfig.length}`);
           }
         });
 
@@ -3213,20 +3308,24 @@
           STATE.grid[newEmp.name] = {}; for (let d = 1; d <= info.daysCount; d++) STATE.grid[newEmp.name][d] = "";
           STATE.locks[newEmp.name] = {}; STATE.lockBackups[newEmp.name] = {}; STATE.prevEnd[newEmp.name] = ["", "", "", "", "", "", ""];
           saveDBToLocalStorage(); renderSettingsTable(); renderRotationStartDropdown();
+          logDemoEvent("DODAJ_PRACOWNIKA", `osób:${DB.teamConfig.length}`);
         });
 
         document.getElementById("btn-reset-default-team").addEventListener("click", () => {
           DB.teamConfig = createDefaultTeamConfig(); DB.startDec2026 = buildDefaultPrevEnd();
           saveDBToLocalStorage(); renderSettingsTable(); renderRotationStartDropdown();
+          logDemoEvent("RESET_ZESPOLU");
         });
 
         document.getElementById("btn-save-and-back").addEventListener("click", () => {
+          logDemoEvent("ZAPISZ_USTAWIENIA", `osób:${DB.teamConfig.length}`);
           saveDBToLocalStorage(); switchMainTab("schedule");
         });
 
         document.getElementById("btn-toggle-autosave").addEventListener("click", () => {
           JSON_AUTOSAVE_ENABLED = !JSON_AUTOSAVE_ENABLED;
           updateFileStatusBadge();
+          logDemoEvent("AUTOZAPIS_JSON", JSON_AUTOSAVE_ENABLED ? "WŁ" : "WYŁ");
           if (JSON_AUTOSAVE_ENABLED && JSON_FILE_HANDLE) scheduleJsonAutoSave();
         });
 
@@ -3246,33 +3345,53 @@
         });
         window.addEventListener("mouseup", () => { STATE.isMouseDown = false; });
 
-        document.getElementById("mode-requests").addEventListener("click", () => setMode("requests"));
-        document.getElementById("mode-manual").addEventListener("click", () => setMode("manual"));
+        document.getElementById("mode-requests").addEventListener("click", () => {
+          if (STATE.mode !== "requests") logDemoEvent("ZMIANA_TRYBU", "Planowanie (prośby)");
+          setMode("requests");
+        });
+        document.getElementById("mode-manual").addEventListener("click", () => {
+          if (STATE.mode !== "manual") logDemoEvent("ZMIANA_TRYBU", "Korekty w trakcie miesiąca");
+          setMode("manual");
+        });
         document.querySelectorAll(".brush-btn").forEach(btn => btn.addEventListener("click", () => { STATE.activeBrush = btn.dataset.brush; updateBrushUI(); }));
         document.querySelectorAll(".mbrush-btn").forEach(btn => btn.addEventListener("click", () => { STATE.activeManualBrush = btn.dataset.mbrush; STATE.swapFirst = null; updateBrushUI(); renderAll(); }));
 
-        document.getElementById("sel-month").addEventListener("change", (e) => openMonth(STATE.year, parseInt(e.target.value, 10), true));
-        document.getElementById("sel-year").addEventListener("change", (e) => openMonth(parseInt(e.target.value, 10), STATE.month, true));
+        document.getElementById("sel-month").addEventListener("change", (e) => {
+          const m = parseInt(e.target.value, 10);
+          logDemoEvent("ZMIANA_OKRESU", `${String(m).padStart(2, "0")}/${STATE.year}`);
+          openMonth(STATE.year, m, true);
+        });
+        document.getElementById("sel-year").addEventListener("change", (e) => {
+          const y = parseInt(e.target.value, 10);
+          logDemoEvent("ZMIANA_OKRESU", `${String(STATE.month).padStart(2, "0")}/${y}`);
+          openMonth(y, STATE.month, true);
+        });
         document.getElementById("sel-rot-start").addEventListener("change", (e) => {
           const { slots } = getTeamModel();
           STATE.rotStartMode = e.target.value;
           STATE.rotationPhaseOffset = resolveRotationPhaseOffset(STATE.year, STATE.month, slots.length || 5);
+          logDemoEvent("ZMIANA_STARTU_ROTACJI", `${curPeriod()} | ${STATE.rotStartMode}`);
           renderAll();
         });
         document.getElementById("saved-months-bar").addEventListener("click", (e) => {
           const btn = e.target.closest("button[data-open-month]");
-          if (btn) { const [y, m] = btn.dataset.openMonth.split("-"); openMonth(parseInt(y, 10), parseInt(m, 10), true); }
+          if (btn) {
+            const [y, m] = btn.dataset.openMonth.split("-");
+            logDemoEvent("OTWARCIE_Z_BAZY", btn.dataset.openMonth);
+            openMonth(parseInt(y, 10), parseInt(m, 10), true);
+          }
         });
 
         document.getElementById("btn-toggle-status").addEventListener("click", () => {
           pushUndo();
           STATE.status = STATE.status === "obowiazujacy" ? "roboczy" : "obowiazujacy";
+          logDemoEvent("ZMIANA_STATUSU", `${curPeriod()} -> ${STATE.status}`);
           setMode(STATE.status === "obowiazujacy" ? "manual" : "requests");
           persistCurrentMonth(true); renderAll();
         });
 
-        document.getElementById("btn-generate").addEventListener("click", () => guardRegenIfOfficial(() => runSolver(true, true)));
-        document.getElementById("btn-variant").addEventListener("click", () => guardRegenIfOfficial(() => { STATE.variantSeed++; runSolver(true, true); }));
+        document.getElementById("btn-generate").addEventListener("click", () => guardRegenIfOfficial(() => runSolver(true, true, "GENERUJ_PLAN")));
+        document.getElementById("btn-variant").addEventListener("click", () => guardRegenIfOfficial(() => { STATE.variantSeed++; runSolver(true, true, "INNY_WARIANT"); }));
         document.getElementById("btn-empty-sheet").addEventListener("click", () => guardRegenIfOfficial(() => resetToEmptySheet(false)));
         document.getElementById("btn-clear-locks").addEventListener("click", () => guardRegenIfOfficial(() => resetToEmptySheet(true)));
         document.getElementById("btn-next-month").addEventListener("click", advanceToNextMonth);
@@ -3300,7 +3419,10 @@
         document.getElementById("btn-export-png").addEventListener("click", exportPNG);
         document.getElementById("btn-export-xlsx").addEventListener("click", exportExcel);
         document.getElementById("btn-export-csv").addEventListener("click", exportCSV);
-        document.getElementById("btn-print").addEventListener("click", () => window.print());
+        document.getElementById("btn-print").addEventListener("click", () => {
+          logDemoEvent("DRUKUJ_A4", curPeriod());
+          window.print();
+        });
         document.getElementById("btn-close-toast").addEventListener("click", () => document.getElementById("toast").classList.add("hidden"));
 
         document.getElementById("btn-close-l4-modal").addEventListener("click", closeL4Modal);
@@ -3310,6 +3432,7 @@
           if (!btn || !activeL4Context) return;
           pushUndo();
           STATE.grid[btn.dataset.subEmp][activeL4Context.day] = activeL4Context.missingShift;
+          logDemoEvent("ZASTEPSTWO_L4", `${curPeriod()} | dzień:${activeL4Context.day} | zm:${activeL4Context.missingShift}`);
           closeL4Modal(); persistCurrentMonth(true); renderAll();
         });
 
@@ -3318,16 +3441,19 @@
           const btn = e.target.closest("button[data-plan-sub-emp]");
           if (!btn || !activePlanL4Emp) return;
           STATE.planL4Overrides[activePlanL4Emp] = { subEmp: btn.dataset.planSubEmp };
+          logDemoEvent("PLAN_L4_ZASTEPSTWO", `${curPeriod()} | wskazano zastępcę`);
           closePlanL4Modal(); persistCurrentMonth();
         });
         document.getElementById("btn-plan-l4-auto").addEventListener("click", () => {
           if (!activePlanL4Emp) return;
           STATE.planL4Overrides[activePlanL4Emp] = { subEmp: "AUTO" };
+          logDemoEvent("PLAN_L4_ZASTEPSTWO", `${curPeriod()} | AUTO`);
           closePlanL4Modal(); persistCurrentMonth();
         });
         document.getElementById("btn-plan-l4-manual").addEventListener("click", () => {
           if (!activePlanL4Emp) return;
           STATE.planL4Overrides[activePlanL4Emp] = { subEmp: "MANUAL" };
+          logDemoEvent("PLAN_L4_ZASTEPSTWO", `${curPeriod()} | RĘCZNIE`);
           closePlanL4Modal(); persistCurrentMonth();
         });
 
