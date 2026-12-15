@@ -260,7 +260,7 @@
                 </span>
               </h1>
               <p class="text-xs text-slate-500 mt-0.5">
-                Z-2 Knurów • Silnik 5-tygodniowej rotacji + prośby pracowników + korekty L4 + walidacja KP
+                Z-2 Knurów • Silnik 5-tygodniowej rotacji + prośby pracowników + korekty L4 + kwartalna walidacja KP
               </p>
             </div>
           </div>
@@ -410,11 +410,11 @@
             <div class="flex items-center gap-1.5 bg-slate-100 p-1 rounded-xl">
               <button id="mode-requests" type="button"
                 class="px-3 py-1.5 rounded-lg text-xs font-bold bg-white text-slate-900 shadow-sm cursor-pointer transition">
-                1. Planowanie (prośby)
+1. Planowanie (prośby)
               </button>
               <button id="mode-manual" type="button"
                 class="px-3 py-1.5 rounded-lg text-xs font-bold text-slate-600 hover:text-slate-900 cursor-pointer transition">
-                2. Korekty w trakcie miesiąca
+2. Korekty w trakcie miesiąca
               </button>
             </div>
 
@@ -589,7 +589,7 @@
                   <th class="border border-slate-200 px-2 py-2 text-center">Dni wolne (mies. / rok)</th>
                   <th class="border border-slate-200 px-2 py-2 text-left">Odbiory Zx (1-do-1 + nd ±6d)</th>
                   <th class="border border-slate-200 px-2 py-2 text-center">Max ciąg (≤7)</th>
-                  <th class="border border-slate-200 px-2 py-2 text-center">Min przerwa (11h / 35h)</th>
+                  <th class="border border-slate-200 px-2 py-2 text-center">Min przerwa (11h / 35h kw.)</th>
                   <th class="border border-slate-200 px-2 py-2 text-center">Wolne nd</th>
                   <th class="border border-slate-200 px-2 py-2 text-center">Status</th>
                 </tr>
@@ -741,24 +741,19 @@
 
       // =======================================================================
       // WZMOCNIONA OCHRONA KRYPTOGRAFICZNA (SHA-256 + SÓL + MASKOWANY KLUCZ)
-      // Kod PIN oraz kod przedłużający nie występują nigdzie w pliku w formie jawnej.
       // =======================================================================
       const DEMO_EXPIRES_BASE = "2026-12-31";
       const DEMO_EXPIRES_EXTENDED = "2027-01-31";
       const DEMO_EXT_STORAGE_KEY = "z2_knurow_demo_ext_until";
       const CRYPTO_SALT = "Z2-KNUROW-KRYSTIAN-KOWOLIK-2026-PRO-LOCK";
-      // Zamaskowane bajty klucza autoryzacji (XOR 0x5A)
       const MASKED_KEY_BYTES = [99, 98, 99, 104];
-      // Zamaskowane bajty kodu przedłużającego (XOR 0x5A)
       const MASKED_EXT_BYTES = [56, 53, 61, 62, 59, 52];
 
-      // Wyliczenie SHA-256 (WebCrypto z deterministycznym fallbackiem dla file://)
       async function sha256Hex(str) {
         if (window.crypto && window.crypto.subtle) {
           const buf = await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(str));
           return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
         }
-        // Fallback SHA-256 dla lokalnego protokołu file:// bez Secure Context
         const K = [
           0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
           0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
@@ -831,7 +826,6 @@
         return digest === expectedDigest;
       }
 
-      // Blokada skrótów klawiszowych podglądu źródła i zapisu strony
       document.addEventListener("contextmenu", (e) => e.preventDefault());
       document.addEventListener("keydown", (e) => {
         const k = (e.key || "").toLowerCase();
@@ -895,7 +889,6 @@
         const val = (pinInput.value || "").trim();
         if (!val) return;
 
-        // Sprawdzenie, czy wpisano kod przedłużający wersję próbną
         if (await verifyExtendCode(val)) {
           try { localStorage.setItem(DEMO_EXT_STORAGE_KEY, DEMO_EXPIRES_EXTENDED); } catch (_) {}
           updateGateLicenseUI();
@@ -992,7 +985,7 @@
           "", "styczeń", "luty", "marzec", "kwiecień", "maj", "czerwiec",
           "lipiec", "sierpień", "wrzesień", "październik", "listopad", "grudzień"
         ];
-
+        const DOW_NAMES_PL = ["nd", "pn", "wt", "śr", "czw", "pt", "sb"];
         const SHIFT_HOURS = { A: [6, 14], B: [14, 22], C: [22, 30] };
 
         function createDefaultTeamConfig() {
@@ -1642,6 +1635,38 @@
           return map;
         }
 
+        // Wyznacza 7-dniowe tygodnie rozliczeniowe od 1. dnia kwartału (1.01, 1.04, 1.07, 1.10)
+        function getQuarterlyWeeksForMonth(year, month, daysCount) {
+          const qIdx = Math.floor((month - 1) / 3); // 0..3
+          const quarter = qIdx + 1;
+          const qStartMonth = qIdx * 3 + 1;
+          const qStartUtc = Date.UTC(year, qStartMonth - 1, 1);
+          const qEndUtc = Date.UTC(year, qStartMonth + 2, 0);
+          const monthStartUtc = Date.UTC(year, month - 1, 1);
+
+          const totalQuarterDays = Math.round((qEndUtc - qStartUtc) / 86400000) + 1;
+          const fullWeeksCount = Math.floor(totalQuarterDays / 7);
+          const windows = [];
+
+          for (let w = 0; w < fullWeeksCount; w++) {
+            const wsUtc = qStartUtc + w * 7 * 86400000;
+            const weUtc = wsUtc + 6 * 86400000;
+            const ws = Math.round((wsUtc - monthStartUtc) / 86400000) + 1;
+            const we = Math.round((weUtc - monthStartUtc) / 86400000) + 1;
+            if (we >= 1 && we <= daysCount) {
+              windows.push({ ws, we, qWeek: w + 1, quarter });
+            }
+          }
+
+          const startDow = new Date(qStartUtc).getUTCDay();
+          const endDow = (startDow + 6) % 7;
+          return {
+            quarter,
+            cycleLabel: `${DOW_NAMES_PL[startDow]}–${DOW_NAMES_PL[endDow]}`,
+            windows
+          };
+        }
+
         function getMonthInfo(year, month) {
           const daysCount = new Date(year, month, 0).getDate();
           const holidayMap = getPolishHolidays(year, month);
@@ -1672,7 +1697,11 @@
               curStart = d + 1;
             }
           }
-          return { year, month, daysCount, holidayMap, saturdays, sundays, redDays, yellowDays, workDays, dow, satHolidayCount, satHolidays, norma, weeks };
+          const quarterly = getQuarterlyWeeksForMonth(year, month, daysCount);
+          return {
+            year, month, daysCount, holidayMap, saturdays, sundays, redDays, yellowDays,
+            workDays, dow, satHolidayCount, satHolidays, norma, weeks, quarterly
+          };
         }
 
         function mulberry32(seed) {
@@ -1750,7 +1779,6 @@
           return best;
         }
 
-        // Stały zegar 5-tygodniowej rotacji (UTC — niezależny od zastępstw, L4 i wyrównywania na końcu miesiąca)
         function getAbsoluteDayFromEpoch(year, month, day) {
           return Math.floor((Date.UTC(year, month - 1, day) - Date.UTC(2027, 0, 1)) / 86400000);
         }
@@ -1933,6 +1961,10 @@
               if (computeWeekRest(ws, we, simRow, prevTail, info.daysCount) < 35) weakWeeks.add(wi);
             }
 
+            const weakQWindows = info.quarterly
+              ? info.quarterly.windows.filter(qw => computeWeekRest(qw.ws, qw.we, simRow, prevTail, info.daysCount) < 35)
+              : [];
+
             const scored = remaining.map(d => {
               let sc = 0;
               if (mustBeOff.has(d)) sc -= 130;
@@ -1945,6 +1977,9 @@
                 const prevFree = !getShiftAt(d - 1, simRow, prevTail);
                 const nextFree = d < info.daysCount ? !getShiftAt(d + 1, simRow, prevTail) : true;
                 if (prevFree || nextFree) sc -= 25;
+              }
+              if (weakQWindows.some(qw => d >= qw.ws && d <= qw.we)) {
+                sc -= 90;
               }
               sc += (colOffCounts[d] || 0) * 60;
               if (tok.isW) sc += (colWCounts[d] || 0) * 120;
@@ -1965,6 +2000,7 @@
 
         function balanceZxAndWSymmetry(info, grid, locks, prevEnd) {
           const { employees } = getTeamModel();
+          const qWindows = info.quarterly ? info.quarterly.windows : [];
           function isRowLegallyValid(empName, row) {
             const prevTail = prevEnd[empName] || ["", "", "", "", "", "", ""];
             const intervals = [];
@@ -1984,6 +2020,9 @@
             }
             for (const [ws, we] of info.weeks) {
               if (computeWeekRest(ws, we, row, prevTail, info.daysCount) < 35) return false;
+            }
+            for (const qw of qWindows) {
+              if (computeWeekRest(qw.ws, qw.we, row, prevTail, info.daysCount) < 35) return false;
             }
             return true;
           }
@@ -2094,7 +2133,6 @@
           const info = getMonthInfo(year, month);
           const ytdOther = getYtdYellowCounts(year, month);
 
-          // Wyznacz niezmienny zegar rotacji 5-tygodniowej (niezależny od podmian na końcu poprzedniego miesiąca)
           const phaseOffset = resolveRotationPhaseOffset(year, month, nSlots);
           STATE.rotationPhaseOffset = phaseOffset;
           const { bPrefByDay, cPrefByDay } = buildMonthRotationPlan(info, slots, phaseOffset);
@@ -2153,7 +2191,6 @@
               }
             }
 
-            // Ochrona końcówki miesiąca (2 ostatnie dni nie są zabierane właścicielowi slotu dla wyrównania dni wolnych)
             function shouldYieldYellowForFairness(empName, day) {
               if (!info.yellowDays.has(day)) return false;
               if (day >= info.daysCount - 1) return false;
@@ -2336,6 +2373,9 @@
             if (!info.yellowDays.has(d) && a < 2) colErrors.push(`Dzień roboczy ${d}: Zm A = ${a} (minimum 2)`);
           }
 
+          const qWindows = info.quarterly ? info.quarterly.windows : [];
+          const qCycleLabel = info.quarterly ? info.quarterly.cycleLabel : "";
+          const qNum = info.quarterly ? info.quarterly.quarter : "";
           const empStats = [], yellowCounts = [];
           let allEmpErrors = 0;
 
@@ -2403,13 +2443,26 @@
               if (wr < minWeekly) minWeekly = wr;
               if (wr < 35) errors.push(`Odpoczynek tyg. ${wr}h (<35h) w tyg. ${ws}–${we}`);
             }
+
+            let minQuarterly = 999;
+            for (const qw of qWindows) {
+              const qr = computeWeekRest(qw.ws, qw.we, row, prevTail, info.daysCount);
+              if (qr < minQuarterly) minQuarterly = qr;
+              if (qr < 35) errors.push(`Odpoczynek kwartalny Q${qNum} (${qCycleLabel}) ${qr}h (<35h) w oknie ${qw.ws}..${qw.we}`);
+            }
+
             if (freeSundays.length === 0) errors.push("Brak wolnej niedzieli w miesiącu");
 
             yellowCounts.push(workedYellow.length);
             allEmpErrors += errors.length;
             empStats.push({
               lp: e.lp, name, cntA, cntB, cntC, cntU, cntL4, cntW, cntOtherAbs, totalNorm, workedYellow, zEntries, freeSundays,
-              maxStreak, minDailyRest: minDaily === 999 ? "—" : `${minDaily}h`, minWeeklyRest: minWeekly === 999 ? "—" : `${minWeekly}h`, errors
+              maxStreak,
+              minDailyRest: minDaily === 999 ? "—" : `${minDaily}h`,
+              minWeeklyRest: minWeekly === 999 ? "—" : `${minWeekly}h`,
+              minQuarterlyRest: minQuarterly === 999 ? "—" : `${minQuarterly}h`,
+              quarterlyFail: minQuarterly < 35,
+              errors
             });
           }
 
@@ -2635,11 +2688,12 @@
           const rotPlanPreview = buildMonthRotationPlan(info, model.slots, resolveRotationPhaseOffset(STATE.year, STATE.month, model.slots.length || 5));
           const pillNorm = `<span class="px-3 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-800 border border-slate-200">Norma: ${info.norma} dni (${info.norma * 8}h)${info.satHolidayCount > 0 ? ` • +${info.satHolidayCount}×W` : ""}</span>`;
           const pillClock = `<span class="px-3 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-900 border border-emerald-200" title="Stały zegar 5-tygodniowej rotacji — nie rozjeżdża się przez zastępstwa ani L4">⏱ Zegar 1.${String(info.month).padStart(2, "0")}: B=${rotPlanPreview.bPrefByDay[1]}, C=${rotPlanPreview.cPrefByDay[1]}</span>`;
+          const pillQuarter = `<span class="px-3 py-1 rounded-full text-xs font-semibold bg-teal-50 text-teal-900 border border-teal-200" title="7-dniowe tygodnie okresu rozliczeniowego liczone od 1. dnia kwartału">📅 Q${info.quarterly.quarter}: tyg. ${info.quarterly.cycleLabel}</span>`;
           const pillPrev = `<span class="px-3 py-1 rounded-full text-xs font-semibold bg-white text-slate-600 border border-slate-200">Ciągłość KP po: ${STATE.prevEndLabel}</span>`;
 
           if (STATE.isEmptySheet) {
             const lockCount = employees.reduce((acc, e) => acc + Object.keys(STATE.locks[e.name] || {}).length, 0);
-            kpiPills.innerHTML = `<span class="px-3 py-1 rounded-full text-xs font-extrabold bg-blue-100 text-blue-900 border border-blue-300">📝 Pusty arkusz (prośby: ${lockCount})</span>` + pillNorm + pillClock + pillPrev;
+            kpiPills.innerHTML = `<span class="px-3 py-1 rounded-full text-xs font-extrabold bg-blue-100 text-blue-900 border border-blue-300">📝 Pusty arkusz (prośby: ${lockCount})</span>` + pillNorm + pillClock + pillQuarter + pillPrev;
           } else {
             const ok = audit.totalErrors === 0;
             const pillErr = ok
@@ -2647,7 +2701,7 @@
               : `<span class="px-3 py-1 rounded-full text-xs font-extrabold bg-red-100 text-red-900 border border-red-300">✕ Błędy KP: ${audit.totalErrors}</span>`;
             const pillYellow = `<span class="px-3 py-1 rounded-full text-xs font-bold ${audit.spread <= 1 ? "bg-blue-50 text-blue-900 border-blue-200" : "bg-amber-50 text-amber-900 border-amber-200"} border">Dni wolne: ${audit.minY}–${audit.maxY} (rozstrzał ${audit.spread})</span>`;
             const pillSym = `<span class="px-3 py-1 rounded-full text-xs font-bold bg-indigo-50 text-indigo-900 border border-indigo-200">Symetria Z/W: maks. ${audit.maxOffPerDay}/dzień • Zm A rob.: ${audit.minWkdA}–${audit.maxWkdA}</span>`;
-            kpiPills.innerHTML = pillErr + pillYellow + pillSym + pillNorm + pillClock + pillPrev;
+            kpiPills.innerHTML = pillErr + pillYellow + pillSym + pillNorm + pillClock + pillQuarter + pillPrev;
           }
 
           const errBox = document.getElementById("audit-errors-box");
@@ -2658,7 +2712,7 @@
             errWrap.classList.add("hidden");
           } else {
             document.getElementById("audit-context-note").textContent =
-              `Sprawdzono: obsady Zm A/B/C, normę ${info.norma} dni, parowanie Zx, okno ±6d dla niedziel, przerwy ≥11h, przejścia C→A ≥48h, ciągi ≤7 dni oraz bilans roczny ${STATE.year}.`;
+              `Sprawdzono: obsady Zm A/B/C, normę ${info.norma} dni, parowanie Zx, okno ±6d dla niedziel, przerwy ≥11h, przejścia C→A ≥48h, ciągi ≤7 dni, odpoczynek ≥35h w oknach kwartalnych Q${info.quarterly.quarter} (${info.quarterly.cycleLabel}) oraz bilans roczny ${STATE.year}.`;
             const allMsgs = [...audit.colErrors, ...audit.empStats.flatMap(s => s.errors.map(err => `${s.name}: ${err}`))];
             if (allMsgs.length === 0) {
               errBox.innerHTML = `<span class="px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">✓ Wszystkie reguły KP spełnione (100%)</span>`;
@@ -2675,6 +2729,7 @@
             const zStr = s.zEntries.sort((a, b) => a.day - b.day).map(z => `Z${z.ref}(${z.day}.${String(info.month).padStart(2, "0")})`).join(", ") || "—";
             const rowOk = s.errors.length === 0;
             const ytdSum = (ytdOther[s.name] || 0) + s.workedYellow.length;
+            const restTitle = `Dobowa: ${s.minDailyRest} | Tyg. kal.: ${s.minWeeklyRest} | Kwartalna (${info.quarterly.cycleLabel}): ${s.minQuarterlyRest}`;
             return `
               <tr class="hover:bg-slate-50">
                 <td class="border border-slate-200 px-2 py-2 text-center font-bold text-slate-500">${s.lp}</td>
@@ -2687,7 +2742,7 @@
                 </td>
                 <td class="border border-slate-200 px-2 py-2 font-mono text-[11px] text-slate-700">${zStr}</td>
                 <td class="border border-slate-200 px-2 py-2 text-center font-bold ${s.maxStreak <= 7 ? "text-emerald-700" : "text-red-700"}">${s.maxStreak}/7</td>
-                <td class="border border-slate-200 px-2 py-2 text-center text-slate-700">${s.minDailyRest} / ${s.minWeeklyRest}</td>
+                <td class="border border-slate-200 px-2 py-2 text-center ${s.quarterlyFail ? "text-red-700 font-extrabold bg-red-50" : "text-slate-700"}" title="${restTitle}">${s.minDailyRest} / ${s.minQuarterlyRest}</td>
                 <td class="border border-slate-200 px-2 py-2 text-center text-slate-700">${s.freeSundays.length}/${info.sundays.size}</td>
                 <td class="border border-slate-200 px-2 py-2 text-center">
                   ${STATE.isEmptySheet
